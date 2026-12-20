@@ -1,0 +1,71 @@
+name: build-carplaymaker-ipa
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "CarPlayMaker source ref to build"
+        required: true
+        default: "main"
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          repository: soci-art/CarPlayMaker
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.CARPLAYMAKER_DEPLOY_KEY }}
+          persist-credentials: false
+      - name: Xcode version
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Verify Xcode project
+        run: |
+          set -e
+          test -f CarPlayMaker.xcodeproj/project.pbxproj
+          test -f CarPlayMaker.xcodeproj/xcshareddata/xcschemes/CarPlayMaker.xcscheme
+      - name: Build unsigned app
+        run: |
+          set -e
+          xcodebuild \
+            -project CarPlayMaker.xcodeproj \
+            -scheme CarPlayMaker \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package and encrypt unsigned IPA
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: |
+          set -e
+          APP="build/Build/Products/Release-iphoneos/CarPlayMaker.app"
+          test -d "$APP"
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Info.plist")
+          echo "CarPlayMaker $VERSION ($BUILD)"
+          IPA="CarPlayMaker-${VERSION}-${BUILD}-unsigned.ipa"
+          rm -rf Payload "$IPA" "$IPA.enc"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry "$IPA" Payload
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+            -in "$IPA" -out "$IPA.enc" -pass env:ARTIFACT_PASSPHRASE
+          rm -rf Payload "$IPA"
+          ls -lh "$IPA.enc"
+          shasum -a 256 "$IPA.enc"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CarPlayMaker-unsigned-ipa-enc
+          path: CarPlayMaker-*-unsigned.ipa.enc
+          retention-days: 1
